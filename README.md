@@ -1,5 +1,7 @@
-VAMANA GRAPH
-Los cambios implementados se encuentran en la carpeta _include/usearch_. Una vez dentro de la carpeta, en el index.hpp dentro de la clase index_dense_gt o buscando con Ctrl + F la palabra "Vamana". Se implementaron 3 clases que se ven en el paper de DiskANN, estas son Greedy Search, Poda Robusta y Vamana Indexing.
+VAMANA GRAPH:
+Los cambios implementados se encuentran en la carpeta _include/usearch_. Una vez dentro de la carpeta, en el index.hpp dentro de la clase index_dense_gt o buscando con Ctrl + F la palabra "Vamana". Se implementaron 3 clases que se ven en el paper de DiskANN, estas son Greedy Search, Poda Robusta y Vamana Indexing. Además, se comentaron las líneas de código en la función add y search que trabajaban con max_level, ya que Vamana Graph no es un grafo multinivel.
+
+Para ejecutar el código se encuentra el .cpp llamado miPrueba. Dentro se está probando actualmente con el dataset Fashion, pero para cambiarlo se puede cambiar el nombre en la ruta a cualquier otro dataset dentro de la carpeta llamada dataset.
 
 <h1 align="center">USearch</h1>
 <h3 align="center">
