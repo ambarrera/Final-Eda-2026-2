@@ -87,6 +87,8 @@
 #include <stdexcept> // `std::runtime_exception`
 #include <thread>    // `std::thread`
 #include <utility>   // `std::pair`
+#include <unordered_set>
+#include <numeric>
 
 // Prefetching
 #if defined(USEARCH_DEFINED_GCC)
@@ -1705,12 +1707,13 @@ template <typename key_at> inline key_at get_key(member_ref_gt<key_at> const& m)
  *      -   `member_gt` contains an already prefetched copy of the key.
  *
  */
+
 template <typename distance_at = default_distance_t,              //
           typename key_at = default_key_t,                        //
           typename compressed_slot_at = default_slot_t,           //
           typename dynamic_allocator_at = std::allocator<byte_t>, //
           typename tape_allocator_at = dynamic_allocator_at>      //
-class index_gt {
+class index_gt { // implementacion de hnsw
   public:
     using distance_t = distance_at;
     using vector_key_t = key_at;
@@ -1853,6 +1856,248 @@ class index_gt {
         void key(vector_key_t v) noexcept { return misaligned_store<vector_key_t>(tape_, v); }
         void level(level_t v) noexcept { return misaligned_store<level_t>(tape_ + sizeof(vector_key_t), v); }
     };
+    
+    // Vamana Graph
+    template <typename value_at, typename metric_at>
+    std::pair<std::vector<std::pair<distance_t, compressed_slot_t>>, std::unordered_set<compressed_slot_t>> greedySearch(compressed_slot_t s, value_at&& Xq, size_t k, size_t L, metric_at&& metric) const{
+        std::vector<std::pair<distance_t, compressed_slot_t>> lcandidatos;
+        std::unordered_set<compressed_slot_t> V = {};
+        
+        distance_t distancia = metric(Xq, citerator_at(s));
+        
+        lcandidatos.push_back({distancia, s});
+        
+        std::unordered_set<compressed_slot_t> slotsCandidatos;
+        slotsCandidatos.insert(s);
+        
+        while (true){
+            distance_t mejorDist = std::numeric_limits<distance_t>::max();
+            bool hayNoVisitado = false;
+            compressed_slot_t mejorSlot = s;
+            
+            for (size_t i = 0; i < lcandidatos.size(); i++){
+                if (V.count(lcandidatos[i].second) == 0){
+                    hayNoVisitado = true;
+                    if (lcandidatos[i].first < mejorDist){
+                        mejorDist = lcandidatos[i].first;
+                        mejorSlot = lcandidatos[i].second;
+                    }
+                }
+            }
+            
+            if (hayNoVisitado == false)
+                break;
+            
+            node_t nodoEvaluar = node_at_(mejorSlot);
+            neighbors_ref_t vecinos = neighbors_base_(nodoEvaluar);
+            
+            for (size_t i = 0; i < vecinos.size(); i++){
+                compressed_slot_t slots = vecinos[i];
+                if (slotsCandidatos.count(vecinos[i]) == 0){
+                    distance_t nDistancia = metric(Xq, citerator_at(slots));
+                    lcandidatos.push_back({nDistancia, slots});
+                    slotsCandidatos.insert(slots);
+                }
+                
+            }
+            
+            V.insert(mejorSlot);
+            
+            if (lcandidatos.size() > L){
+                std::sort(lcandidatos.begin(), lcandidatos.end());
+                size_t num = lcandidatos.size() - L;
+                size_t eliminados = 0;
+            
+                while (eliminados != num){
+                    std::pair<distance_t, compressed_slot_t> ultimo = lcandidatos.back();
+                    slotsCandidatos.erase(ultimo.second);
+                    lcandidatos.pop_back();
+                    eliminados += 1;
+                }
+                
+            }
+        }
+        
+        std::sort(lcandidatos.begin(), lcandidatos.end());
+        if (lcandidatos.size() > k){
+            size_t num = lcandidatos.size() - k;
+            size_t eliminados = 0;
+            while (eliminados != num){
+                std::pair<distance_t, compressed_slot_t> ultimo = lcandidatos.back();
+                lcandidatos.pop_back();
+                eliminados += 1;
+            }
+        }
+        
+        return {lcandidatos, V};
+    }
+    
+    template <typename metric_at>
+    void PodaRobusta(compressed_slot_t p, std::unordered_set<compressed_slot_t> V, distance_t alpha, size_t R, metric_at&& metric){
+        
+        node_t nodoEvaluar = node_at_(p);
+        neighbors_ref_t vecinos = neighbors_base_(nodoEvaluar);
+        
+        for (size_t i = 0; i<vecinos.size(); i++)
+            V.insert(vecinos[i]);
+    
+        V.erase(p);
+        //std::unordered_set<compressed_slot_t> copiaV = V;
+        vecinos.clear();
+        
+        /*distance_t alphaLocal = alpha;
+        
+        size_t contador = 1;
+        
+        while (contador <= 2){*/
+            while (V.size() != 0){
+                distance_t mejorDist = std::numeric_limits<distance_t>::max();
+                compressed_slot_t mejorSlot = p;
+                
+                for (auto it = V.begin(); it != V.end(); it++){
+                    distance_t distancia = metric(citerator_at(p), citerator_at(*it));
+                    if (distancia < mejorDist){
+                        mejorDist = distancia;
+                        mejorSlot = *it;
+                    }
+                }
+                
+                vecinos.push_back(mejorSlot);
+                
+                if (vecinos.size() == R)
+                    break;
+                
+                for (auto it = V.begin(); it != V.end(); ){
+                    distance_t dist1 = metric(citerator_at(mejorSlot), citerator_at(*it));
+                    distance_t dist2 = metric(citerator_at(p), citerator_at(*it));
+                    
+                    if (alpha*dist1 <= dist2)
+                        it = V.erase(it);
+                    
+                    else
+                        it++;
+                }
+            }
+            
+            /*if (contador == 2){
+                std::cout << "segunda poda terminada. Nodo: " << p << " alpha: " << alphaLocal << " vecinos: " << vecinos.size() << std::endl;
+            }
+            
+            if (contador == 1 && vecinos.size() < R/2 && copiaV.size() >= R){
+                alphaLocal += 0.1;
+                V = copiaV;
+                vecinos.clear();
+                contador += 1;
+            }
+            
+            else
+                break;*/
+        //}
+    }
+    
+    /*struct parametrosMejora{
+     distance_t contrasteRelativo;
+     distance_t LID;
+     distance_t alphaMin;
+     distance_t alphaMax;
+     }
+    
+    template <typename metric_at>
+    parametrosMejora Alpha(size_t nMuestras, size_t sizeRef, metric_at&& metric){
+     
+        size_t total = nodes_count_.load();
+     }*/
+    
+public:
+    template <typename metric_at>
+    void VamanaIndexing(size_t R, metric_at&& metric, size_t L, distance_t alpha, compressed_slot_t s = 0){
+        
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        
+        /*double mejorSuma = std::numeric_limits<double>::max();
+        compressed_slot_t s = 0;*/
+       
+        /*for (size_t i = 0; i < nodes_count_; i++){
+            double suma = 0;
+            for (size_t j = 0; j < nodes_count_; j++){
+                if (j == i)
+                    continue;
+                
+                distance_t distancia = metric(citerator_at(i),  citerator_at(j));
+                suma = suma + distancia;
+            }
+            
+            if (suma < mejorSuma){
+                mejorSuma = suma;
+                s = i;
+            }
+        }*/
+        
+        entry_slot_ = s;
+        max_level_ = 0;
+        
+        std::vector<compressed_slot_t> sigma;
+        
+        for (size_t i = 0; i < nodes_count_; i++)
+            sigma.push_back(i);
+        
+        std::shuffle(sigma.begin(), sigma.end(), gen);
+        
+        std::uniform_int_distribution<size_t> dist(0, nodes_count_-1);
+        
+        for (size_t w = 0; w < nodes_count_; w++){
+            std::unordered_set<compressed_slot_t> lista;
+            while (lista.size() < R){
+                size_t candidato = dist(gen);
+                if (candidato == w)
+                    continue;
+                else
+                    lista.insert(candidato);
+            }
+            node_t nodoEvaluar = node_at_(w);
+            neighbors_ref_t vecinos = neighbors_base_(nodoEvaluar);
+            vecinos.clear();
+            for (auto it = lista.begin(); it != lista.end(); it++)
+                vecinos.push_back(*it);
+        }
+        
+        for (size_t i = 0; i < sigma.size(); i++){
+            std::pair<std::vector<std::pair<distance_t, compressed_slot_t>>, std::unordered_set<compressed_slot_t>> V = greedySearch(s, citerator_at(sigma[i]), 1, L, metric);
+            
+            PodaRobusta(sigma[i], V.second, alpha, R, metric);
+            
+            node_t nodoEvaluar = node_at_(sigma[i]);
+            neighbors_ref_t vecinos = neighbors_base_(nodoEvaluar);
+            for (size_t j = 0; j < vecinos.size(); j++){
+                node_t nodoDelVecino = node_at_(vecinos[j]);
+                neighbors_ref_t vecinosDelVecino = neighbors_base_(nodoDelVecino);
+                bool yaExiste = false;
+                
+                for (size_t x = 0; x<vecinosDelVecino.size(); x++){
+                    if (vecinosDelVecino[x] == sigma[i]){
+                        yaExiste = true;
+                        break;
+                    }
+                }
+                
+                if (yaExiste == false){
+                    if (vecinosDelVecino.size() + 1 > R){
+                        std::unordered_set<compressed_slot_t> slotsVecinos;
+                        for (size_t t = 0; t < vecinosDelVecino.size(); t++){
+                            slotsVecinos.insert(vecinosDelVecino[t]);
+                        }
+                        slotsVecinos.insert(sigma[i]);
+                        PodaRobusta(vecinos[j], slotsVecinos, alpha, R, metric);
+                    }
+                    
+                    else
+                        vecinosDelVecino.push_back(sigma[i]);
+                }
+            }
+        }
+        
+    }
 
     static_assert(std::is_trivially_copy_constructible<node_t>::value, "Nodes must be light!");
     static_assert(std::is_trivially_destructible<node_t>::value, "Nodes must be light!");
@@ -1863,7 +2108,7 @@ class index_gt {
      *          as many neighbors "slots", as may be needed at the target level,
      *          and starts with a single integer `neighbors_count_t` counter.
      */
-    class neighbors_ref_t {
+    class neighbors_ref_t { // correr, leer, limpiar y agregar vecinos
         byte_t* tape_;
 
         static constexpr std::size_t shift(std::size_t i = 0) {
@@ -2142,6 +2387,7 @@ class index_gt {
 
 #pragma region Construction and Search
 
+    // struct de add
     struct add_result_t {
         error_t error{};
         std::size_t new_size{};
@@ -2306,7 +2552,8 @@ class index_gt {
         typename callback_at = dummy_callback_t, //
         typename prefetch_at = dummy_prefetch_t  //
         >
-    add_result_t add(                                           //
+    // aqui está add
+    add_result_t add(    // inserta nuevo nodo
         vector_key_t key, value_at&& value, metric_at&& metric, //
         index_update_config_t config = {},                      //
         callback_at&& callback = callback_at{},                 //
@@ -2336,7 +2583,8 @@ class index_gt {
         std::unique_lock<std::mutex> new_level_lock(global_mutex_);
         level_t max_level_copy = max_level_;      // Copy under lock
         std::size_t entry_idx_copy = entry_slot_; // Copy under lock
-        level_t target_level = choose_random_level_(context.level_generator);
+        //level_t target_level = choose_random_level_(context.level_generator);
+            level_t target_level = 0;
 
         // Make sure we are not overflowing
         std::size_t capacity = nodes_capacity_.load();
@@ -2372,10 +2620,10 @@ class index_gt {
         result.computed_distances = context.computed_distances_count;
         result.visited_members = context.iteration_cycles;
 
-        connect_node_across_levels_(                                //
+        /*connect_node_across_levels_(                                //
             value, metric, prefetch,                                //
             new_slot, entry_idx_copy, max_level_copy, target_level, //
-            config, context);
+            config, context);*/
 
         // Normalize stats
         result.computed_distances = context.computed_distances_count - result.computed_distances;
@@ -2414,7 +2662,7 @@ class index_gt {
         typename callback_at = dummy_callback_t, //
         typename prefetch_at = dummy_prefetch_t  //
         >
-    add_result_t update(                        //
+    add_result_t update( // actualiza entrada y reconstruye conexiones
         member_iterator_t iterator,             //
         vector_key_t key,                       //
         value_at&& value,                       //
@@ -2489,7 +2737,8 @@ class index_gt {
         typename predicate_at = dummy_predicate_t, //
         typename prefetch_at = dummy_prefetch_t    //
         >
-    search_result_t search(                        //
+    // aqui esta search
+    search_result_t search(  // busca nearest neighbor
         value_at&& query,                          //
         std::size_t wanted,                        //
         metric_at&& metric,                        //
@@ -2528,11 +2777,22 @@ class index_gt {
             if (!top.reserve(expansion))
                 return result.failed("Out of memory!");
 
-            std::size_t closest_slot = search_for_one_(query, metric, prefetch, entry_slot_, max_level_, 0, context);
+            std::pair<std::vector<std::pair<distance_t, compressed_slot_t>>, std::unordered_set<compressed_slot_t>> resultadoVamana = greedySearch(entry_slot_, query, wanted, expansion, metric);
+            
+            top.clear();
+            for (size_t i = 0; i < resultadoVamana.first.size(); i++){
+                distance_t distVam = resultadoVamana.first[i].first;
+                compressed_slot_t slotVam = resultadoVamana.first[i].second;
+                candidate_t candidato{distVam, slotVam};
+                if (predicate(at(slotVam)))
+                    top.insert_reserved(std::move(candidato));
+            }
+            
+            //std::size_t closest_slot = search_for_one_(query, metric, prefetch, entry_slot_, max_level_, 0, context);
 
             // For bottom layer we need a more optimized procedure
-            if (!search_to_find_in_base_(query, metric, predicate, prefetch, closest_slot, expansion, context))
-                return result.failed("Out of memory!");
+            /*if (!search_to_find_in_base_(query, metric, predicate, prefetch, closest_slot, expansion, context))
+                return result.failed("Out of memory!");*/
         }
 
         top.sort_ascending();
@@ -3256,7 +3516,7 @@ class index_gt {
     }
 
     template <typename metric_at>
-    std::size_t connect_new_node_( //
+    std::size_t connect_new_node_( // selecc conex salientes del new node
         metric_at&& metric, std::size_t new_slot, level_t level, context_t& context) usearch_noexcept_m {
 
         node_t new_node = node_at_(new_slot);
@@ -3279,7 +3539,7 @@ class index_gt {
     }
 
     template <typename value_at, typename metric_at>
-    void reconnect_neighbor_nodes_( //
+    void reconnect_neighbor_nodes_( // actualiza conex de sus vecinos
         metric_at&& metric, std::size_t new_slot, value_at&& value, level_t level,
         context_t& context) usearch_noexcept_m {
 
@@ -3324,7 +3584,7 @@ class index_gt {
         }
     }
 
-    level_t choose_random_level_(std::default_random_engine& level_generator) const noexcept {
+    level_t choose_random_level_(std::default_random_engine& level_generator) const noexcept { // asigna aleat niv de un nodo
         std::uniform_real_distribution<double> distribution(0.0, 1.0);
         double r = -std::log(distribution(level_generator)) * pre_.inverse_log_connectivity;
         return (level_t)r;
@@ -3393,7 +3653,7 @@ class index_gt {
     };
 
     template <typename value_at, typename metric_at, typename prefetch_at = dummy_prefetch_t>
-    std::size_t search_for_one_(                                      //
+    std::size_t search_for_one_(  // greedy search de USearch
         value_at&& query, metric_at&& metric, prefetch_at&& prefetch, //
         std::size_t closest_slot, level_t begin_level, level_t end_level, context_t& context) const noexcept {
 
@@ -3439,7 +3699,7 @@ class index_gt {
      *  @return `true` if procedure succeeded, `false` if run out of memory.
      */
     template <typename value_at, typename metric_at, typename prefetch_at = dummy_prefetch_t>
-    bool search_to_insert_(                                           //
+    bool search_to_insert_( // busca candidatos para conect new nodo
         value_at&& query, metric_at&& metric, prefetch_at&& prefetch, //
         std::size_t start_slot, std::size_t new_slot, level_t level, std::size_t top_limit,
         context_t& context) noexcept {
@@ -3513,7 +3773,7 @@ class index_gt {
      *  @return `true` if procedure succeeded, `false` if run out of memory.
      */
     template <typename value_at, typename metric_at, typename predicate_at, typename prefetch_at>
-    bool search_to_find_in_base_(                                                               //
+    bool search_to_find_in_base_( //busca nearest neighbor en capa base
         value_at&& query, metric_at&& metric, predicate_at&& predicate, prefetch_at&& prefetch, //
         std::size_t start_slot, std::size_t expansion, context_t& context) const usearch_noexcept_m {
 
@@ -3611,7 +3871,7 @@ class index_gt {
      *          to keep only the neighbors, that are from each other.
      */
     template <typename metric_at>
-    candidates_view_t refine_( //
+    candidates_view_t refine_( //selecc vecinos usando heuristica de diversidad
         metric_at&& metric,    //
         std::size_t needed, top_candidates_t& top, context_t& context) const noexcept {
 

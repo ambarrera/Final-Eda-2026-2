@@ -326,7 +326,7 @@ class index_dense_gt {
     /// @brief Schema: input buffer, bytes in input buffer, output buffer.
     using cast_t = std::function<bool(byte_t const*, std::size_t, byte_t*)>;
     /// @brief Punned index.
-    using index_t = index_gt<                        //
+    using index_t = index_gt< // establece HNSW como su indice interno
         distance_t, vector_key_t, compressed_slot_t, //
         dynamic_allocator_t, tape_allocator_t>;
     using index_allocator_t = aligned_allocator_gt<index_t, 64>;
@@ -357,7 +357,7 @@ class index_dense_gt {
     };
 
     index_dense_config_t config_;
-    index_t* typed_ = nullptr;
+    index_t* typed_ = nullptr; // puntero al indice que realiza opers sobre grafo
 
     mutable std::vector<byte_t> cast_buffer_;
     struct casts_t {
@@ -749,12 +749,17 @@ class index_dense_gt {
             slot_lookup_.reserve(limits.members);
             vectors_lookup_.resize(limits.members);
 
-            // During reserve, no insertions may be happening, so we can safely overwrite the whole collection.
+            // During reserves, no insertions may be happening, so we can safely overwrite the whole collection.
             std::unique_lock<std::mutex> available_threads_lock(available_threads_mutex_);
             available_threads_.resize(limits.threads());
             std::iota(available_threads_.begin(), available_threads_.end(), 0ul);
         }
         return typed_->reserve(limits);
+    }
+    
+    // puntero a indice de vamana ojo
+    void VamanaIndexing(size_t R, size_t L, distance_t alpha, compressed_slot_t s){
+        typed_->VamanaIndexing(R, metric_proxy_t({*this}), L, alpha, s);
     }
 
     /**
