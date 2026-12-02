@@ -1,3 +1,6 @@
+VAMANA GRAPH
+Los cambios implementados se encuentran en la carpeta _include/usearch_. Una vez dentro de la carpeta, en el index.hpp dentro de la clase index_dense_gt o buscando con Ctrl + F la palabra "Vamana". Se implementaron 3 clases que se ven en el paper de DiskANN, estas son Greedy Search, Poda Robusta y Vamana Indexing.
+
 <h1 align="center">USearch</h1>
 <h3 align="center">
 Smaller & <a href="https://www.unum.cloud/blog/2023-11-07-scaling-vector-search-with-intel">Faster</a> Single-File<br/>
